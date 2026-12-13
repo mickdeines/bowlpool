@@ -163,6 +163,59 @@
   BP.login = async (name, pin) => (BP.demo ? Demo.login(name, pin) : realPost({ action: 'login', name, pin }));
   BP.save = async (data) => (BP.demo ? Demo.save(data) : realPost(Object.assign({ action: 'save' }, data)));
 
+  /* ---------------- live scores straight from ESPN (runs in the visitor's browser) ----------------
+     Google's servers get blocked by ESPN, home browsers don't. Rows in the Scores tab marked
+     Manual = TRUE always win; if ESPN can't be reached we fall back to the sheet's scores. */
+  const ESPN_BASE = 'https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard?seasontype=3&groups=80&limit=200';
+  const ESPN_URLS = [ESPN_BASE + '&dates=20261215-20270131', ESPN_BASE];
+  const roundOf = (note) => /First Round/i.test(note) ? 'r1' : /Quarterfinal/i.test(note) ? 'qf' : /Semifinal/i.test(note) ? 'sf' : /National Championship/i.test(note) ? 'champ' : 'bowl';
+  BP.liveScores = async function (sheetScores) {
+    sheetScores = sheetScores || [];
+    const info = { source: 'sheet', error: '', found: 0, total: P.bowls.length };
+    if (BP.demo) return { scores: sheetScores, info };
+    let events = null;
+    const errs = [];
+    for (const u of ESPN_URLS) {
+      try {
+        const r = await fetch(u, { cache: 'no-store' });
+        if (!r.ok) { errs.push('HTTP ' + r.status); continue; }
+        const d = await r.json();
+        if (d && d.events && d.events.length) { events = d.events; break; }
+        errs.push('no games listed');
+      } catch (e) { errs.push('blocked or unreachable'); }
+    }
+    if (!events) { info.error = errs.join(', '); return { scores: sheetScores, info }; }
+    const sheet = {};
+    sheetScores.forEach((s) => (sheet[s.id] = s));
+    const poolIds = new Set(P.bowls.map((b) => b.id));
+    const out = [], seen = new Set();
+    events.forEach((ev) => {
+      const c = ev.competitions && ev.competitions[0];
+      if (!c || !c.competitors) return;
+      const note = (c.notes && c.notes[0] && c.notes[0].headline) || ev.name || '';
+      const round = roundOf(note), id = String(ev.id);
+      if (round === 'bowl' && !poolIds.has(id)) return;
+      seen.add(id);
+      if (sheet[id] && sheet[id].manual) { out.push(sheet[id]); return; }
+      const home = c.competitors.filter((t) => t.homeAway === 'home')[0], away = c.competitors.filter((t) => t.homeAway === 'away')[0];
+      if (!home || !away) return;
+      const st = c.status.type, live = st.state !== 'pre';
+      const nm = (t) => (t.team && (t.team.location || t.team.displayName)) || 'TBD';
+      out.push({ id, game: note, round, kickoff: ev.date, state: st.state, detail: st.shortDetail || st.detail || '',
+        awayId: String((away.team && away.team.id) || ''), away: nm(away), awayScore: live ? Number(away.score) : null,
+        homeId: String((home.team && home.team.id) || ''), home: nm(home), homeScore: live ? Number(home.score) : null });
+    });
+    sheetScores.forEach((s) => { if (!seen.has(s.id)) out.push(s); });   // manual rows / games ESPN doesn't list
+    info.source = 'espn';
+    info.found = P.bowls.filter((b) => seen.has(b.id)).length;
+    return { scores: out, info };
+  };
+  BP.scoreNote = function (info) {
+    if (BP.demo || !info) return '';
+    if (info.source === 'espn') return '<p class="muted">Scores: live from ESPN (' + info.found + ' of ' + info.total + ' pool bowl games found). Refreshed ' + new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) + '.</p>';
+    return '<p class="muted">Scores: couldn&rsquo;t reach ESPN from this browser (' + esc(info.error || 'unknown') + '), so showing the scores entered in the pool&rsquo;s Google Sheet.</p>';
+  };
+
   /* ---------------- demo backend (no server needed) ---------------- */
   const Demo = (function () {
     const mode = qs.get('demo') === 'post' ? 'post' : 'pre';

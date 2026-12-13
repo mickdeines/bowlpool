@@ -23,7 +23,7 @@
 (function () {
   const P = window.POOL, $ = (id) => document.getElementById(id), esc = BP.esc;
   $('demo').innerHTML = BP.demoBanner();
-  let lastEntries = [], lastIdx = null;
+  let lastEntries = [], lastIdx = null, scoreInfo = null;
 
   function scoreboard(idx, scores) {
     const byId0 = {};
@@ -46,21 +46,23 @@
     let st;
     try { st = await BP.status(); } catch (e) { st = null; }
     if (!st || !st.ok) { $('main').innerHTML = '<div class="card err">Couldn\'t reach the pool server. Try refreshing in a minute.</div>'; return; }
-    const idx = BP.indexScores(st.scores);
-    if (!st.revealed) return renderHidden(st, idx);
+    const live = await BP.liveScores(st.scores);
+    scoreInfo = live.info;
+    const idx = BP.indexScores(live.scores);
+    if (!st.revealed) return renderHidden(st, idx, live.scores);
     let all;
     try { all = await BP.all(); } catch (e) { all = null; }
     if (!all || !all.ok) { $('main').innerHTML = '<div class="card err">Couldn\'t load entries. Try refreshing.</div>'; return; }
-    renderRevealed(all.entries, BP.indexScores(all.scores));
+    renderRevealed(all.entries, idx);
   }
 
-  function renderHidden(st, idx) {
+  function renderHidden(st, idx, scores) {
     $('main').innerHTML =
       '<div class="card"><h1>' + esc(P.title) + '</h1>' +
       '<p class="sub">Everyone&rsquo;s picks and the standings unlock <b>' + esc(BP.fmtPT(P.cutoff, true)) + ' PT</b><br><span class="big" id="cd"></span></p>' +
       '<p style="text-align:center"><a class="btn" href="index.html" style="text-decoration:none">Make or edit my picks &rarr;</a></p>' +
       '<div class="names"><b>Entries so far (' + st.names.length + '):</b> ' + st.names.map((n) => '<span>' + esc(n) + '</span>').join('') + '</div></div>' +
-      '<div class="card"><h2>Scores so far</h2>' + scoreboard(idx, st.scores) + '</div>';
+      '<div class="card"><h2>Scores so far</h2>' + scoreboard(idx, scores) + BP.scoreNote(scoreInfo) + '</div>';
     BP.countdown($('cd'), P.cutoff, () => setTimeout(load, 1500));
   }
 
@@ -107,7 +109,7 @@
     g += '<tr><td class="g">Tiebreaker</td><td>' + (idx.champTotal != null ? idx.champTotal : '') + '</td>' + order.map((r) => '<td>' + (r.s.tb == null ? '' : r.s.tb) + '</td>').join('') + '</tr>';
     g += '</tbody></table></div><p class="muted">Green = right, red = wrong, &ndash; = no pick.</p></div>';
 
-    html += g + '<div class="card"><h2>Scores</h2>' + scoreboard(idx, Object.values(idx.byId)) + '</div>';
+    html += g + '<div class="card"><h2>Scores</h2>' + scoreboard(idx, Object.values(idx.byId)) + BP.scoreNote(scoreInfo) + '</div>';
     $('main').innerHTML = html;
     $('main').querySelectorAll('a[data-i]').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); showSheet(entries[Number(a.dataset.i)]); }));
   }
