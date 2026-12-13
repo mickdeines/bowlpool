@@ -47,7 +47,8 @@
     let st;
     try { st = await BP.status(); } catch (e) { st = null; }
     if (!st || !st.ok) { $('main').innerHTML = '<div class="card err">Couldn\'t reach the pool server. Try refreshing in a minute.</div>'; return; }
-    const live = await BP.liveScores(st.scores);
+    // (if common.js on the site is an older copy, skip live scores instead of freezing)
+    const live = BP.liveScores ? await BP.liveScores(st.scores) : { scores: st.scores, info: null };
     scoreInfo = live.info;
     const idx = BP.indexScores(live.scores);
     if (!st.revealed) return renderHidden(st, idx, live.scores);
@@ -123,16 +124,23 @@
   $('closeBtn').addEventListener('click', () => ($('overlay').style.display = 'none'));
   $('overlay').addEventListener('click', (ev) => { if (ev.target === $('overlay')) $('overlay').style.display = 'none'; });
 
-  // ?test=celebration  (optional &date=YYYYMMDD) pulls one real game from ESPN as a self-test
-  (function () {
-    const q = new URLSearchParams(location.search);
-    if (!q.has('test')) return;
-    const text = q.get('test') || 'celebration', date = q.get('date') || '20261212';
-    $('testcard').innerHTML = '<div class="card">Running score pull test&hellip;</div>';
-    BP.testPull(text, date).then((res) => { $('testcard').innerHTML = BP.testHtml(res, text); });
-  })();
+  load().catch((e) => { $('main').innerHTML = '<div class="card err">Something went wrong loading this page: ' + esc(e && e.message || e) + '. Try a hard refresh (Ctrl+Shift+R).</div>'; });
 
-  load();
+  // ?test=celebration  (optional &date=YYYYMMDD) pulls one real game from ESPN as a self-test.
+  // Runs after load() and can never block it.
+  try {
+    const q = new URLSearchParams(location.search);
+    if (q.has('test')) {
+      const text = q.get('test') || 'celebration', date = q.get('date') || '20261212', box = $('testcard');
+      if (typeof BP.testPull !== 'function') {
+        box.innerHTML = '<div class="card err"><b>Test unavailable:</b> the <code>common.js</code> on your site is an old copy (the test code is missing). Upload the new <code>common.js</code> to GitHub, wait a minute or two, then hard-refresh (Ctrl+Shift+R).</div>';
+      } else {
+        box.innerHTML = '<div class="card">Running score pull test&hellip;</div>';
+        BP.testPull(text, date).then((res) => { box.innerHTML = BP.testHtml(res, text); })
+          .catch((e) => { box.innerHTML = '<div class="card err">Test failed: ' + esc(e && e.message || e) + '</div>'; });
+      }
+    }
+  } catch (e) { /* the self-test must never break the page */ }
   if (!BP.demo) setInterval(() => { if ($('overlay').style.display === 'none') load(); }, 5 * 60 * 1000);
 })();
 </script>

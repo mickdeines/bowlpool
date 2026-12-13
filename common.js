@@ -5,6 +5,7 @@
 (function () {
   const P = window.POOL;
   const BP = (window.BP = {});
+  BP.version = 'scores-v3';
 
   /* ---------------- small helpers ---------------- */
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -170,6 +171,13 @@
   const ESPN_BASE = ESPN_ROOT + 'seasontype=3&groups=80&limit=200';
   const ESPN_URLS = [ESPN_BASE + '&dates=20261215-20270131', ESPN_BASE];
   const roundOf = (note) => /First Round/i.test(note) ? 'r1' : /Quarterfinal/i.test(note) ? 'qf' : /Semifinal/i.test(note) ? 'sf' : /National Championship/i.test(note) ? 'champ' : 'bowl';
+  // fetch that gives up after a few seconds so a slow/blocked request can never hang the page
+  function fetchT(url, ms) {
+    if (typeof AbortController === 'undefined') return fetch(url, { cache: 'no-store' });
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), ms || 8000);
+    return fetch(url, { cache: 'no-store', signal: ctl.signal }).finally(() => clearTimeout(t));
+  }
+  const failWhy = (e) => (e && e.name === 'AbortError' ? 'timed out' : 'blocked or unreachable');
   const noteOf = (ev) => { const c = ev.competitions && ev.competitions[0]; return (c && c.notes && c.notes[0] && c.notes[0].headline) || ev.name || ''; };
   // one ESPN event -> one score row (same shape the Scores tab uses)
   function espnRow(ev, round) {
@@ -191,12 +199,12 @@
     const errs = [];
     for (const u of ESPN_URLS) {
       try {
-        const r = await fetch(u, { cache: 'no-store' });
+        const r = await fetchT(u);
         if (!r.ok) { errs.push('HTTP ' + r.status); continue; }
         const d = await r.json();
         if (d && d.events && d.events.length) { events = d.events; break; }
         errs.push('no games listed');
-      } catch (e) { errs.push('blocked or unreachable'); }
+      } catch (e) { errs.push(failWhy(e)); }
     }
     if (!events) { info.error = errs.join(', '); return { scores: sheetScores, info }; }
     const sheet = {};
@@ -233,13 +241,13 @@
     const log = [];
     for (const t of tries) {
       try {
-        const r = await fetch(t[1], { cache: 'no-store' });
+        const r = await fetchT(t[1]);
         if (!r.ok) { log.push(t[0] + ': HTTP ' + r.status); continue; }
         const d = await r.json(), evs = (d && d.events) || [];
         const hit = evs.filter((ev) => re.test(noteOf(ev) + ' ' + (ev.name || '') + ' ' + (ev.shortName || '')))[0];
         if (hit) return { ok: true, feed: t[0], ev: hit, log };
         log.push(t[0] + ': ' + evs.length + ' games, none matching');
-      } catch (e) { log.push(t[0] + ': blocked or unreachable'); }
+      } catch (e) { log.push(t[0] + ': ' + failWhy(e)); }
     }
     return { ok: false, log };
   };
