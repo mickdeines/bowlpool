@@ -6,7 +6,7 @@ window.POOL = {
 
   // Paste your Google Apps Script "Web app" URL here (ends in /exec).
   // Leave blank to run the site in DEMO mode with fake data.
-  apiUrl: "",
+  apiUrl: "https://script.google.com/macros/s/AKfycbzafXV09F3-1m_j5PI4MXGY3xMAiweALY4a1DdDD49mCBiIawzQcNVbYTLu0rwRkiA1Fg/exec",
 
   // THE deadline. Everything locks at this moment (no late entries, no changes),
   // and picks + standings become visible. Must match CUTOFF_ISO in Code.gs.
