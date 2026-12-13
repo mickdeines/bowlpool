@@ -13,6 +13,7 @@
     <div class="links"><a href="index.html">My Picks</a><a href="standings.html" class="on">Standings</a></div>
   </div>
   <div id="demo"></div>
+  <div id="testcard"></div>
   <div id="main"><div class="card">Loading…</div></div>
 </div>
 <div class="overlay" id="overlay" style="display:none"><div class="inner"><button class="close" id="closeBtn">Close &times;</button><div id="sheetView"></div></div></div>
@@ -121,6 +122,15 @@
   }
   $('closeBtn').addEventListener('click', () => ($('overlay').style.display = 'none'));
   $('overlay').addEventListener('click', (ev) => { if (ev.target === $('overlay')) $('overlay').style.display = 'none'; });
+
+  // ?test=celebration  (optional &date=YYYYMMDD) pulls one real game from ESPN as a self-test
+  (function () {
+    const q = new URLSearchParams(location.search);
+    if (!q.has('test')) return;
+    const text = q.get('test') || 'celebration', date = q.get('date') || '20261212';
+    $('testcard').innerHTML = '<div class="card">Running score pull test&hellip;</div>';
+    BP.testPull(text, date).then((res) => { $('testcard').innerHTML = BP.testHtml(res, text); });
+  })();
 
   load();
   if (!BP.demo) setInterval(() => { if ($('overlay').style.display === 'none') load(); }, 5 * 60 * 1000);

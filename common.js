@@ -166,9 +166,23 @@
   /* ---------------- live scores straight from ESPN (runs in the visitor's browser) ----------------
      Google's servers get blocked by ESPN, home browsers don't. Rows in the Scores tab marked
      Manual = TRUE always win; if ESPN can't be reached we fall back to the sheet's scores. */
-  const ESPN_BASE = 'https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard?seasontype=3&groups=80&limit=200';
+  const ESPN_ROOT = 'https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard?';
+  const ESPN_BASE = ESPN_ROOT + 'seasontype=3&groups=80&limit=200';
   const ESPN_URLS = [ESPN_BASE + '&dates=20261215-20270131', ESPN_BASE];
   const roundOf = (note) => /First Round/i.test(note) ? 'r1' : /Quarterfinal/i.test(note) ? 'qf' : /Semifinal/i.test(note) ? 'sf' : /National Championship/i.test(note) ? 'champ' : 'bowl';
+  const noteOf = (ev) => { const c = ev.competitions && ev.competitions[0]; return (c && c.notes && c.notes[0] && c.notes[0].headline) || ev.name || ''; };
+  // one ESPN event -> one score row (same shape the Scores tab uses)
+  function espnRow(ev, round) {
+    const c = ev.competitions && ev.competitions[0];
+    if (!c || !c.competitors) return null;
+    const home = c.competitors.filter((t) => t.homeAway === 'home')[0], away = c.competitors.filter((t) => t.homeAway === 'away')[0];
+    if (!home || !away) return null;
+    const note = noteOf(ev), st = c.status.type, live = st.state !== 'pre';
+    const nm = (t) => (t.team && (t.team.location || t.team.displayName)) || 'TBD';
+    return { id: String(ev.id), game: note, round: round || roundOf(note), kickoff: ev.date, state: st.state, detail: st.shortDetail || st.detail || '',
+      awayId: String((away.team && away.team.id) || ''), away: nm(away), awayScore: live ? Number(away.score) : null,
+      homeId: String((home.team && home.team.id) || ''), home: nm(home), homeScore: live ? Number(home.score) : null };
+  }
   BP.liveScores = async function (sheetScores) {
     sheetScores = sheetScores || [];
     const info = { source: 'sheet', error: '', found: 0, total: P.bowls.length };
@@ -190,20 +204,12 @@
     const poolIds = new Set(P.bowls.map((b) => b.id));
     const out = [], seen = new Set();
     events.forEach((ev) => {
-      const c = ev.competitions && ev.competitions[0];
-      if (!c || !c.competitors) return;
-      const note = (c.notes && c.notes[0] && c.notes[0].headline) || ev.name || '';
-      const round = roundOf(note), id = String(ev.id);
+      const round = roundOf(noteOf(ev)), id = String(ev.id);
       if (round === 'bowl' && !poolIds.has(id)) return;
+      const row = espnRow(ev, round);
+      if (!row) return;
       seen.add(id);
-      if (sheet[id] && sheet[id].manual) { out.push(sheet[id]); return; }
-      const home = c.competitors.filter((t) => t.homeAway === 'home')[0], away = c.competitors.filter((t) => t.homeAway === 'away')[0];
-      if (!home || !away) return;
-      const st = c.status.type, live = st.state !== 'pre';
-      const nm = (t) => (t.team && (t.team.location || t.team.displayName)) || 'TBD';
-      out.push({ id, game: note, round, kickoff: ev.date, state: st.state, detail: st.shortDetail || st.detail || '',
-        awayId: String((away.team && away.team.id) || ''), away: nm(away), awayScore: live ? Number(away.score) : null,
-        homeId: String((home.team && home.team.id) || ''), home: nm(home), homeScore: live ? Number(home.score) : null });
+      out.push(sheet[id] && sheet[id].manual ? sheet[id] : row);
     });
     sheetScores.forEach((s) => { if (!seen.has(s.id)) out.push(s); });   // manual rows / games ESPN doesn't list
     info.source = 'espn';
@@ -214,6 +220,49 @@
     if (BP.demo || !info) return '';
     if (info.source === 'espn') return '<p class="muted">Scores: live from ESPN (' + info.found + ' of ' + info.total + ' pool bowl games found). Refreshed ' + new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) + '.</p>';
     return '<p class="muted">Scores: couldn&rsquo;t reach ESPN from this browser (' + esc(info.error || 'unknown') + '), so showing the scores entered in the pool&rsquo;s Google Sheet.</p>';
+  };
+
+  /* ---------------- score-pull test: standings.html?test=celebration ----------------
+     Pulls any one game from ESPN by name (it doesn't have to be in the pool) and runs it through
+     the same parsing + cover-the-spread code the real pool uses. */
+  BP.testPull = async function (text, date) {
+    const re = new RegExp(String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+    const B = ESPN_ROOT + 'limit=200&dates=' + encodeURIComponent(date);
+    const tries = [['FBS postseason feed', B + '&seasontype=3&groups=80'], ['FCS postseason feed', B + '&seasontype=3&groups=81'],
+      ['all postseason', B + '&seasontype=3'], ['everything that day', B]];
+    const log = [];
+    for (const t of tries) {
+      try {
+        const r = await fetch(t[1], { cache: 'no-store' });
+        if (!r.ok) { log.push(t[0] + ': HTTP ' + r.status); continue; }
+        const d = await r.json(), evs = (d && d.events) || [];
+        const hit = evs.filter((ev) => re.test(noteOf(ev) + ' ' + (ev.name || '') + ' ' + (ev.shortName || '')))[0];
+        if (hit) return { ok: true, feed: t[0], ev: hit, log };
+        log.push(t[0] + ': ' + evs.length + ' games, none matching');
+      } catch (e) { log.push(t[0] + ': blocked or unreachable'); }
+    }
+    return { ok: false, log };
+  };
+  BP.testHtml = function (res, text) {
+    const head = '<div class="card"><h2>Score pull test: &ldquo;' + esc(text) + '&rdquo;</h2>';
+    if (!res.ok) return head + '<p class="err">Could not find that game on ESPN.</p><p class="muted">' + esc(res.log.join(' | ')) + '</p></div>';
+    const row = espnRow(res.ev);
+    const idx = BP.indexScores([row]);
+    // pretend this game is a pool game: home team favored by 3.5, so we exercise the same cover math
+    const fake = { id: row.id, spread: 3.5, fav: { id: row.homeId, name: row.home }, dog: { id: row.awayId, name: row.away } };
+    const r = BP.bowlResult(fake, idx);
+    const scored = row.homeScore != null && row.awayScore != null;
+    const status = row.state === 'post' ? 'FINAL' : row.state === 'in' ? 'IN PROGRESS' : 'NOT STARTED';
+    const lines = [
+      ['Fetched from ESPN', true, 'via the ' + esc(res.feed)],
+      ['Game recognized', true, esc(row.game) + ' (ESPN id ' + esc(row.id) + ')'],
+      ['Teams + score parsed', scored || row.state === 'pre', scored ? esc(row.away) + ' ' + row.awayScore + ', ' + esc(row.home) + ' ' + row.homeScore : 'no score yet'],
+      ['Status', true, status + (row.detail ? ' (' + esc(row.detail) + ')' : '')],
+      ['Cover math', !!r.winner || row.state !== 'post', r.winner ? 'with ' + esc(row.home) + ' as a pretend 3.5-point favorite, <b>' + esc(r.winner === 'push' ? 'push' : r.winner === 'fav' ? row.home : row.away) + '</b> covers' : 'waits for a final score']
+    ];
+    return head + '<table class="std" style="max-width:640px">' + lines.map((l) => '<tr><td style="text-align:left;width:34%"><b>' + l[0] + '</b></td><td style="width:30px">' +
+      (l[1] ? '<span class="ok">&#10003;</span>' : '<span class="err">&#10007;</span>') + '</td><td style="text-align:left">' + l[2] + '</td></tr>').join('') + '</table>' +
+      '<p class="muted">This game isn&rsquo;t in the pool; this just proves the site can pull and read a real ESPN score.</p></div>';
   };
 
   /* ---------------- demo backend (no server needed) ---------------- */
