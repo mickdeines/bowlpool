@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bowl Pool – Standings</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+  <div class="nav">
+    <div class="brand">Cap Engquist Memorial Bowl Pool</div>
+    <div class="links"><a href="index.html">My Picks</a><a href="standings.html" class="on">Standings</a></div>
+  </div>
+  <div id="demo"></div>
+  <div id="main"><div class="card">Loading…</div></div>
+</div>
+<div class="overlay" id="overlay" style="display:none"><div class="inner"><button class="close" id="closeBtn">Close &times;</button><div id="sheetView"></div></div></div>
+
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script>
+(function () {
+  const P = window.POOL, $ = (id) => document.getElementById(id), esc = BP.esc;
+  $('demo').innerHTML = BP.demoBanner();
+  let lastEntries = [], lastIdx = null;
+
+  function scoreboard(idx, scores) {
+    const byId0 = {};
+    P.bowls.forEach((b) => (byId0[b.id] = b));
+    const live = scores.filter((s) => s.state !== 'pre' && (s.round !== 'bowl' || byId0[s.id]));
+    if (!live.length) return '<p class="muted">No games have kicked off yet.</p>';
+    const byId = {};
+    P.bowls.forEach((b) => (byId[b.id] = b));
+    return '<div class="scoreboard">' + live.slice().sort((a, b) => new Date(a.kickoff) - new Date(b.kickoff)).map((s) => {
+      const b = byId[s.id];
+      let line = '<b>' + esc(b ? b.bowl : roundName(s.round)) + ':</b> ' + esc(s.away) + ' ' + s.awayScore + ', ' + esc(s.home) + ' ' + s.homeScore +
+        ' <span class="' + (s.state === 'in' ? 'in' : '') + '">' + (s.state === 'post' ? 'Final' : esc(s.detail || 'Live')) + '</span>';
+      if (b) { const r = BP.bowlResult(b, idx); if (r.winner) line += ' &mdash; covers: <b>' + esc(r.winner === 'push' ? 'push' : b[r.winner].name) + '</b>'; }
+      return '<div>' + line + '</div>';
+    }).join('') + '</div>';
+  }
+  const roundName = (r) => ({ r1: 'CFP First Round', qf: 'CFP Quarterfinal', sf: 'CFP Semifinal', champ: 'National Championship' }[r] || 'Bowl');
+
+  async function load() {
+    let st;
+    try { st = await BP.status(); } catch (e) { st = null; }
+    if (!st || !st.ok) { $('main').innerHTML = '<div class="card err">Couldn\'t reach the pool server. Try refreshing in a minute.</div>'; return; }
+    const idx = BP.indexScores(st.scores);
+    if (!st.revealed) return renderHidden(st, idx);
+    let all;
+    try { all = await BP.all(); } catch (e) { all = null; }
+    if (!all || !all.ok) { $('main').innerHTML = '<div class="card err">Couldn\'t load entries. Try refreshing.</div>'; return; }
+    renderRevealed(all.entries, BP.indexScores(all.scores));
+  }
+
+  function renderHidden(st, idx) {
+    $('main').innerHTML =
+      '<div class="card"><h1>' + esc(P.title) + '</h1>' +
+      '<p class="sub">Everyone&rsquo;s picks and the standings unlock <b>' + esc(BP.fmtPT(P.cutoff, true)) + ' PT</b><br><span class="big" id="cd"></span></p>' +
+      '<p style="text-align:center"><a class="btn" href="index.html" style="text-decoration:none">Make or edit my picks &rarr;</a></p>' +
+      '<div class="names"><b>Entries so far (' + st.names.length + '):</b> ' + st.names.map((n) => '<span>' + esc(n) + '</span>').join('') + '</div></div>' +
+      '<div class="card"><h2>Scores so far</h2>' + scoreboard(idx, st.scores) + '</div>';
+    BP.countdown($('cd'), P.cutoff, () => setTimeout(load, 1500));
+  }
+
+  function renderRevealed(entries, idx) {
+    lastEntries = entries; lastIdx = idx;
+    const rows = BP.rank(entries, idx);
+    const pot = entries.length * P.entryFee;
+    const done = P.bowls.filter((b) => BP.bowlResult(b, idx).winner).length;
+    const cfpDone = Object.values(idx.byId).filter((s) => s.round !== 'bowl' && s.state === 'post').length;
+    let html = '<div class="card"><h1>' + esc(P.title) + '</h1><p class="sub">' + entries.length + ' entries &middot; pot $' + pot + ' &middot; ' +
+      P.payouts.map((p, i) => ['1st', '2nd', '3rd', '4th', '5th'][i] + ' $' + Math.round(pot * p / 100)).join(', ') +
+      '<br><span class="muted">' + done + ' of ' + P.bowls.length + ' bowls final &middot; ' + cfpDone + ' of 11 CFP games final &middot; updates automatically</span></p>' +
+      '<table class="std"><tr><th>#</th><th style="text-align:left">Name</th><th>Points</th><th>Bowls W-L</th><th>CFP pts</th><th>Max possible</th><th>Tiebreaker</th></tr>' +
+      rows.map((r, i) => '<tr class="' + (r.place <= P.payouts.length ? 'money' : '') + '"><td>' + r.place + '</td><td class="n"><a href="#" data-i="' + entries.indexOf(r.e) + '">' + esc(r.e.name) + '</a></td><td><b>' + r.s.total + '</b></td><td>' +
+        r.s.w + '-' + r.s.l + '</td><td>' + r.s.cfpPts + '</td><td>' + r.s.max + '</td><td>' + (r.s.tb == null ? '&ndash;' : r.s.tb) + (r.s.tbDiff != null ? ' <span class="muted">(off ' + r.s.tbDiff + ')</span>' : '') + '</td></tr>').join('') +
+      '</table><p class="muted">Click a name to see their full sheet.</p></div>';
+
+    // picks grid
+    const order = rows.map((r) => r);
+    let g = '<div class="card"><h2>Everyone&rsquo;s picks</h2><div class="gridwrap"><table class="grid"><thead><tr><th class="g">Game (spread)</th><th class="v">Covered</th>' +
+      order.map((r) => '<th class="v">' + esc(r.e.name) + '</th>').join('') + '</tr></thead><tbody>' +
+      '<tr class="tot"><td class="g">TOTAL POINTS</td><td></td>' + order.map((r) => '<td>' + r.s.total + '</td>').join('') + '</tr>';
+    P.bowls.forEach((b) => {
+      const res = BP.bowlResult(b, idx);
+      const cov = res.winner ? (res.winner === 'push' ? 'push' : b[res.winner].abbr) : res.state === 'in' ? '<span style="color:#b45f00">live</span>' : '';
+      g += '<tr><td class="g" title="' + esc(b.fav.name + ' -' + b.spread + ' vs ' + b.dog.name) + '">' + esc(b.bowl.replace(/ Bowl$/, '')) + ' <span style="font-weight:normal">' + esc(b.fav.abbr) + ' -' + b.spread + ' ' + esc(b.dog.abbr) + ' (' + b.points + ')</span></td><td><b>' + cov + '</b></td>' +
+        order.map((r) => {
+          const x = r.s.games[b.id];
+          const t = x.side ? esc(b[x.side].abbr) : x.st === 'missed' ? '&ndash;' : '';
+          return '<td class="' + x.st + '">' + t + '</td>';
+        }).join('') + '</tr>';
+    });
+    g += '<tr class="sep"><td colspan="' + (order.length + 2) + '"></td></tr>';
+    const abbr = (n) => { const s = BP.seedOf(n); return s ? P.seeds[s].abbr : ''; };
+    const labels = [['r1', 0, 'CFP R1: 12 v 5'], ['r1', 1, 'CFP R1: 9 v 8'], ['r1', 2, 'CFP R1: 11 v 6'], ['r1', 3, 'CFP R1: 10 v 7'],
+      ['qf', 0, 'CFP QF: 4-seed side'], ['qf', 1, 'CFP QF: 1-seed side'], ['qf', 2, 'CFP QF: 3-seed side'], ['qf', 3, 'CFP QF: 2-seed side'],
+      ['sf', 0, 'CFP Semi (top)'], ['sf', 1, 'CFP Semi (bottom)'], ['champ', 0, 'CFP CHAMPION']];
+    labels.forEach(([rd, i, lab]) => {
+      g += '<tr><td class="g">' + lab + ' <span style="font-weight:normal">(' + P.cfpPoints[rd] + ')</span></td><td></td>' + order.map((r) => {
+        const br = r.e.bracket; const v = rd === 'champ' ? br.champ : br[rd][i];
+        return '<td class="' + (r.s.bracket[rd][i] || '') + '">' + esc(abbr(v)) + '</td>';
+      }).join('') + '</tr>';
+    });
+    g += '<tr><td class="g">Tiebreaker</td><td>' + (idx.champTotal != null ? idx.champTotal : '') + '</td>' + order.map((r) => '<td>' + (r.s.tb == null ? '' : r.s.tb) + '</td>').join('') + '</tr>';
+    g += '</tbody></table></div><p class="muted">Green = right, red = wrong, &ndash; = no pick.</p></div>';
+
+    html += g + '<div class="card"><h2>Scores</h2>' + scoreboard(idx, Object.values(idx.byId)) + '</div>';
+    $('main').innerHTML = html;
+    $('main').querySelectorAll('a[data-i]').forEach((a) => a.addEventListener('click', (ev) => { ev.preventDefault(); showSheet(entries[Number(a.dataset.i)]); }));
+  }
+
+  function showSheet(e) {
+    $('overlay').style.display = '';
+    BP.renderForm($('sheetView'), { entry: e, editable: false, idx: lastIdx, showResults: true });
+    $('overlay').scrollTop = 0;
+  }
+  $('closeBtn').addEventListener('click', () => ($('overlay').style.display = 'none'));
+  $('overlay').addEventListener('click', (ev) => { if (ev.target === $('overlay')) $('overlay').style.display = 'none'; });
+
+  load();
+  if (!BP.demo) setInterval(() => { if ($('overlay').style.display === 'none') load(); }, 5 * 60 * 1000);
+})();
+</script>
+</body>
+</html>

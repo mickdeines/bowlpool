@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bowl Pool – Make Your Picks</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+  <div class="nav">
+    <div class="brand">Cap Engquist Memorial Bowl Pool</div>
+    <div class="links"><a href="index.html" class="on">My Picks</a><a href="standings.html">Standings</a></div>
+  </div>
+  <div id="demo"></div>
+
+  <!-- step 1: name + PIN -->
+  <div id="loginCard" class="card">
+    <h1 id="title"></h1>
+    <p class="sub" id="closesLine"></p>
+    <form class="login" id="loginForm" autocomplete="on">
+      <div><label for="name">Your name</label><input id="name" name="name" maxlength="40" placeholder="e.g. Hal Carroll" autocomplete="name" required></div>
+      <div><label for="pin">4-digit PIN</label><input id="pin" name="pin" inputmode="numeric" pattern="\d{4}" maxlength="4" placeholder="0000" autocomplete="off" required></div>
+      <div class="go"><button type="submit" id="goBtn">Go to my picks</button></div>
+    </form>
+    <p class="err" id="loginErr" style="text-align:center"></p>
+    <ul class="facts" id="facts"></ul>
+    <div class="names" id="names"></div>
+  </div>
+
+  <!-- step 2: the form -->
+  <div id="formArea" style="display:none">
+    <div class="card" id="formHelp" style="padding:10px 14px"></div>
+    <div id="form"></div>
+  </div>
+</div>
+
+<div class="savebar" id="savebar" style="display:none">
+  <span class="prog" id="prog"></span>
+  <button id="saveBtn">Save picks</button>
+  <span class="msg" id="saveMsg"></span>
+  <button class="ghost" id="switchBtn" style="padding:6px 10px;font-size:13px">Switch entry</button>
+</div>
+
+<script src="config.js"></script>
+<script src="common.js"></script>
+<script>
+(async function () {
+  const P = window.POOL, $ = (id) => document.getElementById(id), esc = BP.esc;
+  let me = null, state = null, dirty = false, idx = BP.indexScores([]);
+
+  $('demo').innerHTML = BP.demoBanner();
+  $('title').textContent = P.title;
+  $('closesLine').innerHTML = 'Entries close in <b id="cd"></b>';
+
+  let status;
+  try { status = await BP.status(); } catch (e) { status = null; }
+  if (!status || !status.ok) {
+    $('loginErr').textContent = "Couldn't reach the pool server. Refresh in a minute; if it keeps happening, text Mick.";
+  } else {
+    idx = BP.indexScores(status.scores);
+  }
+  BP.countdown($('cd'), P.cutoff);
+  $('facts').innerHTML =
+    '<li><b>New?</b> Type your name and make up a 4-digit PIN. Use the same name + PIN to come back and change picks.</li>' +
+    '<li>Entering more than one sheet? Use a different name for each (e.g. &ldquo;Hal Carroll #2&rdquo;).</li>' +
+    '<li>Entry: ' + esc(P.payment) + '.</li>' +
+    '<li><b>Hard deadline: ' + esc(BP.fmtPT(P.cutoff, true)) + ' PT</b>' + (P.cutoffNote ? ' (' + esc(P.cutoffNote) + ')' : '') + '. No late entries.</li>' +
+    '<li>You can change any pick as many times as you like until the deadline.</li>' +
+    '<li>Nobody can see anyone else&rsquo;s picks until <b>' + esc(BP.fmtPT(P.cutoff, true)) + ' PT</b>.</li>';
+  if (status && status.names) {
+    $('names').innerHTML = '<b>Entries so far (' + status.names.length + '):</b> ' + status.names.map((n) => '<span>' + esc(n) + '</span>').join('');
+  }
+  if (BP.revealed()) {
+    $('closesLine').innerHTML = '<b>Entries are closed.</b> <a href="standings.html">See standings &amp; everyone&rsquo;s picks &rarr;</a><br><span class="muted">You can still sign in to view your own sheet.</span>';
+    $('goBtn').textContent = 'View my sheet';
+  }
+
+  // restore session
+  try {
+    const saved = JSON.parse(sessionStorage.getItem('bp_login') || 'null');
+    if (saved) { $('name').value = saved.name; $('pin').value = saved.pin; }
+  } catch (e) {}
+
+  $('loginForm').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const name = $('name').value.replace(/\s+/g, ' ').trim(), pin = $('pin').value.trim();
+    if (!name) return ($('loginErr').textContent = 'Please enter your name.');
+    if (!/^\d{4}$/.test(pin)) return ($('loginErr').textContent = 'PIN must be exactly 4 digits.');
+    $('loginErr').textContent = '';
+    $('goBtn').disabled = true; $('goBtn').textContent = 'Loading…';
+    let r;
+    try { r = await BP.login(name, pin); } catch (e) { r = { ok: false, error: "Couldn't reach the server. Try again." }; }
+    $('goBtn').disabled = false; $('goBtn').textContent = BP.revealed() ? 'View my sheet' : 'Go to my picks';
+    if (!r.ok) return ($('loginErr').textContent = r.error);
+    if (!r.exists && r.closed) return ($('loginErr').textContent = 'Entries are closed and there is no entry under that name.');
+    try { sessionStorage.setItem('bp_login', JSON.stringify({ name, pin })); } catch (e) {}
+    me = { name: r.exists ? r.entry.name : name, pin, isNew: !r.exists };
+    openForm(r.exists ? r.entry : { name, picks: {}, bracket: BP.emptyBracket(), tiebreaker: '' });
+  });
+
+  function openForm(entry, keepScroll) {
+    $('loginCard').style.display = 'none';
+    $('formArea').style.display = '';
+    const closed = BP.revealed();
+    $('formHelp').innerHTML = closed
+      ? 'Entries are closed &mdash; this is your sheet as submitted. <a href="standings.html">Standings &rarr;</a>'
+      : (me.isNew ? '<b>Welcome, ' + esc(me.name) + '!</b> This is a new entry &mdash; your PIN is set when you first hit <b>Save picks</b>. ' : '<b>Welcome back, ' + esc(me.name) + '!</b> ') +
+        'Click a team to circle it, click teams in the bracket to move them on, fill in the tiebreaker, then <b>Save picks</b> at the bottom. You can save partway and finish later.';
+    state = BP.renderForm($('form'), { entry, editable: !closed, idx, onChange: (s) => { state = s; dirty = true; updateBar(); } });
+    $('savebar').style.display = closed ? 'none' : 'flex';
+    if (closed) { $('savebar').style.display = 'flex'; $('saveBtn').style.display = 'none'; $('prog').textContent = ''; }
+    dirty = false;
+    updateBar();
+    if (!keepScroll) window.scrollTo(0, 0);
+  }
+
+  function counts() {
+    const total = P.bowls.length;
+    const done = P.bowls.filter((b) => state.picks[b.id]).length;
+    const openTodo = total - done;
+    return { total, done, openTodo, br: BP.bracketCount(state.bracket), tb: state.tiebreaker !== '' };
+  }
+  function updateBar() {
+    if (!state) return;
+    const c = counts();
+    const cls = (ok) => (ok ? 'done' : 'todo');
+    $('prog').innerHTML = 'Bowls <b class="' + cls(c.openTodo === 0) + '">' + c.done + '/' + c.total + '</b> &middot; Bracket <b class="' + cls(c.br === 11) + '">' + c.br + '/11</b> &middot; Tiebreaker <b class="' + cls(c.tb) + '">' + (c.tb ? '&#10003;' : '&ndash;') + '</b>';
+    if (dirty) $('saveMsg').innerHTML = '<span style="color:#ffd54a">Unsaved changes</span>';
+  }
+
+  $('saveBtn').addEventListener('click', async () => {
+    const c = counts();
+    if ((c.openTodo || c.br < 11 || !c.tb) && !confirm('Your sheet isn\'t complete yet (' + (c.openTodo ? c.openTodo + ' games unpicked, ' : '') + (c.br < 11 ? (11 - c.br) + ' bracket picks missing, ' : '') + (c.tb ? '' : 'no tiebreaker, ') + 'still OK to change later).\n\nSave what you have?')) return;
+    $('saveBtn').disabled = true; $('saveMsg').textContent = 'Saving…';
+    let r;
+    try {
+      r = await BP.save({ name: me.name, pin: me.pin, email: state.email, picks: state.picks, bracket: state.bracket, tiebreaker: state.tiebreaker });
+    } catch (e) { r = { ok: false, error: "Couldn't reach the server — your picks are NOT saved yet. Try again." }; }
+    $('saveBtn').disabled = false;
+    if (!r.ok) { $('saveMsg').innerHTML = '<span style="color:#ff8a8a">' + esc(r.error) + '</span>'; return; }
+    dirty = false;
+    me.isNew = false;
+    const t = new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+    let msg = '<span style="color:#7ee08f">Saved &#10003; ' + t + '</span>';
+    // re-render from what the server actually stored
+    const keepMsg = msg;
+    openForm(Object.assign({}, r.entry), true);
+    $('saveMsg').innerHTML = keepMsg;
+  });
+
+  $('switchBtn').addEventListener('click', () => {
+    if (dirty && !confirm('You have unsaved changes. Leave anyway?')) return;
+    try { sessionStorage.removeItem('bp_login'); } catch (e) {}
+    location.reload();
+  });
+  window.addEventListener('beforeunload', (e) => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
+})();
+</script>
+</body>
+</html>
